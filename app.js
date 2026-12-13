@@ -1,15 +1,51 @@
 const $=id=>document.getElementById(id), groups=['Захід','Схід','Єдина'], sheet='13T1gdBkmWclRY8MxmjAXSMrWlWOACsdlbHfZYnOFM5c';
 const names=['Дівчата 2010','Дівчата 2011','Дівчата 2012','Дівчата 2013','Дівчата 2014','Юнаки 2010','Юнаки 2011','Юнаки 2012','Юнаки 2013','Юнаки 2014'], gids=[0,201,101,203,102,103,206,104,208,105];
 let data=null,tab='home',cat='',group='',query='',date='',loading=false;const clean=x=>String(x??'').trim(),esc=x=>clean(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),norm=x=>clean(x).toLocaleLowerCase('uk'),num=x=>clean(x)===''?null:Number(clean(x).replace(',','.')),dateKey=x=>{const m=clean(x).match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?:\s+(\d{1,2}):(\d{2}))?/);return m?m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0')+'T'+(m[4]||'00').padStart(2,'0')+':'+(m[5]||'00'):''};
-const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Kyiv',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());const empty=t=>'<div class="empty">'+esc(t)+'</div>';const bad=x=>/^#(REF!|N\/A|VALUE!|ERROR!|DIV\/0!|NAME\?|NUM!|NULL!)/.test(clean(x));
+const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Kyiv',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());const displayDate=(v,planned)=>{const d=clean(v);if(!d)return 'Дата погоджується';const isDateOnly=/^\d{1,2}[./-]\d{1,2}[./-]\d{4}(?:\s+0{1,2}:00(?::00)?)?$/.test(d);if(!isDateOnly)return d;return d.replace(/\s+0{1,2}:00(?::00)?$/,'')+(planned?' · час уточнюється':'')};const empty=t=>'<div class="empty">'+esc(t)+'</div>';const bad=x=>/^#(REF!|N\/A|VALUE!|ERROR!|DIV\/0!|NAME\?|NUM!|NULL!)/.test(clean(x));
 function validate(c,t,m){if(!clean(t[0]?.[1]).includes('Команда')||!clean(m[0]?.[4]).includes('Команда'))throw Error('Структура таблиці змінилася');const teams=t.slice(1).filter(r=>groups.includes(r[0])&&r[1]),matches=m.slice(1).filter(r=>groups.includes(r[1])&&r[4]&&r[5]&&/^\d+$/.test(r[0])||r[1]==='Плей-оф'&&r[0]&&r[0]!=='ФІНАЛЬНИЙ ЕТАП');if(teams.some(r=>r.some(bad))||matches.some(r=>r.some(bad)))throw Error('Помилка формул');return {...c,teams,matches}}
 function gviz(gid,range){return new Promise((resolve,reject)=>{const cb='league_'+gid+'_'+Math.random().toString(36).slice(2),el=document.createElement('script');let timer;const done=(err,value)=>{clearTimeout(timer);el.remove();delete window[cb];err?reject(err):resolve(value)};window[cb]=r=>{try{if(r.status!=='ok'||!r.table)throw Error('Google Sheets');const rows=r.table.rows.map(r=>r.c.map(v=>v?String(v.f??v.v??''):''));done(null,rows)}catch(e){done(e)}};el.onerror=()=>done(Error('Network'));timer=setTimeout(()=>done(Error('Timeout')),15000);el.src='https://docs.google.com/spreadsheets/d/'+sheet+'/gviz/tq?gid='+gid+'&range='+encodeURIComponent(range)+'&headers=0&tqx='+encodeURIComponent('out:json;responseHandler:'+cb)+'&_='+Date.now();document.head.appendChild(el)})}
 function csvParse(s){let rows=[],row=[],cell='',q=false;for(let i=0;i<s.length;i++){let c=s[i];if(q){if(c==='"'){if(s[i+1]==='"'){cell+='"';i++}else q=false}else cell+=c}else if(c==='"'&&cell==='')q=true;else if(c===','){row.push(cell);cell=''}else if(c==='\n'||c==='\r'){if(c==='\r'&&s[i+1]==='\n')i++;row.push(cell);rows.push(row);row=[];cell=''}else cell+=c}if(cell||row.length){row.push(cell);rows.push(row)}return rows}
-async function getRows(gid,range){try{const r=await fetch('https://docs.google.com/spreadsheets/d/'+sheet+'/export?format=csv&gid='+gid,{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error();const s=await r.text();if(/^\s*</.test(s))throw Error();return csvParse(s.replace(/^\uFEFF/,'')).slice(3).map(r=>r.slice(0,range.includes('N')?14:15))}catch{return gviz(gid,range)}}
+async function csvRows(gid,range){
+  const r=await fetch('https://docs.google.com/spreadsheets/d/'+sheet+'/export?format=csv&gid='+gid,{cache:'no-store',signal:AbortSignal.timeout(8000)});
+  if(!r.ok)throw Error('CSV');
+  const s=await r.text();
+  if(/^\s*</.test(s))throw Error('CSV');
+  const rows=csvParse(s.replace(/^\uFEFF/,'')).slice(3);
+  const column=range.includes(':O')?4:1;
+  if(!clean(rows[0]?.[column]).includes('Команда'))throw Error('Структура CSV');
+  return rows.map(row=>row.slice(0,range.includes(':O')?15:14));
+}
+async function getRows(gid,range){
+  try{
+    const rows=await gviz(gid,range);
+    const isMatches=range.includes(':O');
+    if(!clean(rows[0]?.[isMatches?4:1]).includes('Команда'))throw Error('Структура Google Sheets');
+    if(isMatches){
+      // GViz infers a single type per column. A mixed numeric/text match ID
+      // column loses playoff labels unless the playoff rows are read separately.
+      const first=rows.findIndex((row,i)=>i>0&&row[1]==='Плей-оф'&&!clean(row[0]));
+      if(first>=0){
+        let last=first;
+        for(let i=first+1;i<rows.length;i++)if(rows[i][1]==='Плей-оф')last=i;
+        const playoff=await gviz(gid,'A'+(first+4)+':B'+(last+4));
+        if(playoff.length!==last-first+1)throw Error('Неповний плей-оф');
+        for(let i=first;i<=last;i++){
+          if(rows[i][1]!=='Плей-оф')continue;
+          const row=playoff[i-first];
+          if(row[1]!=='Плей-оф'||!clean(row[0]))throw Error('Неповний плей-оф');
+          rows[i][0]=row[0];
+        }
+      }
+    }
+    return rows;
+  }catch{
+    return csvRows(gid,range);
+  }
+}
 async function live(){const cs=[];for(let i=0;i<10;i+=2){const batch=await Promise.all([i,i+1].filter(k=>k<10).map(async k=>{const c={id:k,name:names[k],table:gids[k],matchSheet:300+k};const [t,m]=await Promise.all([getRows(c.table,'A4:N44'),getRows(c.matchSheet,'A4:O1000')]);return validate(c,t,m)}));cs.push(...batch)}return {updatedAt:new Date().toISOString(),categories:cs}}
 const all=()=>data.categories.flatMap(c=>c.matches.map(r=>({r,c})));const conditional=(c,r)=>c.id===9&&r[1]==='Плей-оф'&&c.teams.length<4;const stamp=()=>new Date(data.updatedAt).toLocaleString('uk-UA',{timeZone:'Europe/Kyiv'});const metric=(v,n)=>'<div class="metric"><b>'+esc(v)+'</b><span>'+esc(n)+'</span></div>';
 const seeds={'ЧФ-1':['Захід 1','Схід 4'],'ЧФ-2':['Схід 2','Захід 3'],'ЧФ-3':['Схід 1','Захід 4'],'ЧФ-4':['Захід 2','Схід 3'],'ПФ-1':['Переможець ЧФ-1','Переможець ЧФ-2'],'ПФ-2':['Переможець ЧФ-3','Переможець ЧФ-4'],'ПФ-5А':['Переможений ЧФ-1','Переможений ЧФ-2'],'ПФ-5Б':['Переможений ЧФ-3','Переможений ЧФ-4'],'За 1 місце':['Переможець ПФ-1','Переможець ПФ-2'],'За 3 місце':['Переможений ПФ-1','Переможений ПФ-2'],'За 5 місце':['Переможець ПФ-5А','Переможець ПФ-5Б'],'За 7 місце':['Переможений ПФ-5А','Переможений ПФ-5Б']};
-function match({r,c}){const played=r[14]==='Зіграно',score=played&&num(r[12])!==null&&num(r[13])!==null?esc(r[12])+' : '+esc(r[13]):'VS';let seed=seeds[r[0]]||[];if(c.id>=6&&r[0]==='ПФ-1')seed=['1 місце','4 місце'];if(c.id>=6&&r[0]==='ПФ-2')seed=['2 місце','3 місце'];const sets=played?[0,1,2].map(i=>[r[6+2*i],r[7+2*i]]).filter(p=>p.every(x=>clean(x)!=='')).map(p=>p.map(esc).join(':')).join(', '):'';return '<article class="card match"><div class="meta"><span>'+esc(c.name)+' · '+esc(r[1])+' · '+esc(r[0])+'</span><span>'+esc(r[14]||'До погодження')+(conditional(c,r)?' · Умовно':'')+'</span></div><div class="pair"><strong>'+esc(r[4]||seed[0]||'Учасник не визначений')+'</strong><span class="score">'+score+'</span><strong class="right">'+esc(r[5]||seed[1]||'Учасник не визначений')+'</strong></div><div class="sub">'+esc(r[2]||'Дата погоджується')+(r[3]?' · '+esc(r[3]):'')+(sets?' · Партії: '+sets:'')+'</div></article>'}
+function match({r,c}){const played=r[14]==='Зіграно',score=played&&num(r[12])!==null&&num(r[13])!==null?esc(r[12])+' : '+esc(r[13]):'VS';let seed=seeds[r[0]]||[];if(c.id>=6&&r[0]==='ПФ-1')seed=['1 місце','4 місце'];if(c.id>=6&&r[0]==='ПФ-2')seed=['2 місце','3 місце'];const sets=played?[0,1,2].map(i=>[r[6+2*i],r[7+2*i]]).filter(p=>p.every(x=>clean(x)!=='')).map(p=>p.map(esc).join(':')).join(', '):'';return '<article class="card match"><div class="meta"><span>'+esc(c.name)+' · '+esc(r[1])+' · '+esc(r[0])+'</span><span>'+esc(r[14]||'До погодження')+(conditional(c,r)?' · Умовно':'')+'</span></div><div class="pair"><strong>'+esc(r[4]||seed[0]||'Учасник не визначений')+'</strong><span class="score">'+score+'</span><strong class="right">'+esc(r[5]||seed[1]||'Учасник не визначений')+'</strong></div><div class="sub">'+esc(displayDate(r[2],r[14]==='Заплановано'))+(r[3]?' · '+esc(r[3]):r[14]==='Заплановано'&&r[2]?' · місце уточнюється':'')+(sets?' · Партії: '+sets:'')+'</div></article>'}
 function setTab(t){tab=t;document.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.tab===t);if(b.dataset.tab===t)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});render()}
 function render(){if(!data)return;$('hero').hidden=tab!=='home';$('filters').hidden=tab==='home';$('date-label').hidden=!['calendar','results','playoff'].includes(tab);$('category').innerHTML='<option value="">Усі номінації</option>'+data.categories.map(c=>'<option value="'+c.id+'">'+esc(c.name)+'</option>').join('');$('category').value=cat;const cs=data.categories.filter(c=>cat===''||String(c.id)===cat),gs=[...new Set(cs.flatMap(c=>c.teams.map(r=>r[0])))];if(['calendar','results','playoff'].includes(tab))gs.push('Плей-оф');if(!gs.includes(group))group='';$('group').innerHTML='<option value="">Усі групи</option>'+gs.map(g=>'<option>'+esc(g)+'</option>').join('');$('group').value=group;const content=$('content'),ms=all(),arr=ms.filter(({r,c})=>(cat===''||String(c.id)===cat)&&(!group||r[1]===group)&&(!query||norm([r[3],r[4],r[5]].join(' ')).includes(norm(query)))&&(!date||dateKey(r[2]).slice(0,10)===date));
 if(tab==='home'){const cond=ms.filter(({r,c})=>conditional(c,r)).length;$('metrics').innerHTML=metric(data.categories.reduce((a,c)=>a+c.teams.length,0),'Командних заявок')+metric(data.categories.length,'Номінацій')+metric(ms.length,'Матчів'+(cond?' · '+cond+' умовні':''))+metric(ms.filter(({r})=>r[14]==='Зіграно'&&num(r[12])!==null&&num(r[13])!==null).length,'Зіграно з рахунком');const up=ms.filter(({r})=>r[14]==='Заплановано'&&dateKey(r[2]).slice(0,10)>=today()&&r[4]&&r[5]).sort((a,b)=>dateKey(a.r[2]).localeCompare(dateKey(b.r[2])));content.innerHTML='<h2>Найближчі матчі</h2>'+(up.length?up.slice(0,12).map(match).join(''):empty('Погоджених майбутніх дат немає.'))+'<h2>Змагальні номінації</h2><div class="grid">'+data.categories.map(c=>'<button class="card category" data-cat="'+c.id+'"><div><b>'+esc(c.name)+'</b><br><span>'+c.teams.length+' заявок · '+c.matches.length+' матчів'+(c.matches.some(r=>conditional(c,r))?' (вкл. умовні)':'')+'</span></div><span>→</span></button>').join('')+'</div>';return}
